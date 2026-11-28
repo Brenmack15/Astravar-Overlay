@@ -50,12 +50,13 @@ class CloudSheetAccessibilityInteropTest {
         press(actorName)
         node(hasText(actorName) and hasClickAction()).assertExists()
     }
-    private fun fixture(beforeRequest: suspend (String) -> Unit = {}, run:(AscensionWorkerFixture)->Unit) {
+    private fun fixture(beforeRequest: suspend (String) -> Unit = {}, withStatEffect: Boolean = false, run:(AscensionWorkerFixture)->Unit) {
         AscensionWorkerFixture.open(ApplicationProvider.getApplicationContext<Context>(), beforeRequest = beforeRequest).use { f ->
             fun seed(op:String, raw:String) { val r=f.command(op,json(raw)); assertEquals(r.toString(),"COMMITTED",r.cloudText("status")) }
             for((id,name,role) in listOf(Triple("a-artisan","Fixture artisan","player"),Triple("b-companion","Fixture companion","companion"))) {
-                seed("define_actor","""{"actorId":"$id","name":"$name","role":"$role","rulesProfile":"legacy_2014","level":5,"abilities":{"STR":21,"DEX":14,"CON":8,"INT":16,"WIS":12,"CHA":10},"currentHp":16,"maxHp":20,"temporaryHp":0}""")
+                seed("define_actor","""{"actorId":"$id","name":"$name","role":"$role","rulesProfile":"legacy_2014","level":5,"abilities":{"STR":21,"DEX":14,"CON":8,"INT":16,"WIS":12,"CHA":10},"baseAc":16,"currentHp":16,"maxHp":20,"temporaryHp":0}""")
             }
+            if (withStatEffect) seed("define_effect","""{"actorId":"a-artisan","effectId":"fixture-vitality","name":"Measured vitality","source":"Fixture training","target":"max_hp","key":"all","operation":"add","amount":4}""")
             seed("set_skill_training","""{"actorId":"a-artisan","skillId":"tool-kit","name":"Tinker's Tools","ability":"INT","rank":2}""")
             seed("set_skill_training","""{"actorId":"a-artisan","skillId":"precision","name":"Fine component precision calibration","ability":"DEX","rank":0}""")
             seed("set_skill_training","""{"actorId":"b-companion","skillId":"tool-kit","name":"Companion tool","ability":"WIS","rank":1}""")
@@ -91,7 +92,7 @@ class CloudSheetAccessibilityInteropTest {
         val block = AtomicBoolean(false)
         val entered = CompletableDeferred<Unit>()
         val resume = CompletableDeferred<Unit>()
-        fixture(beforeRequest = { path ->
+        fixture(withStatEffect = true, beforeRequest = { path ->
             if (path.contains("/state?") && block.get()) {
                 entered.complete(Unit)
                 resume.await()
@@ -100,8 +101,10 @@ class CloudSheetAccessibilityInteropTest {
             select("Fixture artisan")
             val snapshot = runBlocking { requireNotNull(f.client.workspace()) }
             val sheet = runBlocking { requireNotNull(f.client.displayProjection(snapshot,"sheet/a-artisan",false)).getValue("sheet").jsonObject }
-            val health = hasContentDescription("Hit points, "+sheet["currentHp"]+" of "+sheet["maxHp"])
-            val armor = hasText("AC "+sheet.getValue("ac").jsonObject["value"])
+            assertEquals(20,data(f,"a-artisan").getValue("maxHp").jsonPrimitive.int)
+            assertEquals(24,sheet.getValue("maxHp").jsonPrimitive.int)
+            val health = hasContentDescription("Hit points, 16 of 24")
+            val armor = hasText("AC 16")
             node(health).assertExists()
             node(armor).assertExists()
             block.set(true)
