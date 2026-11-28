@@ -49,7 +49,7 @@ import kotlinx.serialization.json.*
                 Text("Campaign authority could not be read on this installation.")
                 PlayerButton({ retry++ }) { Text("Retry") }
             } else if (!loaded || snapshot == null) Box { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            else key(snapshot.binding, snapshot.version.epoch, snapshot.version.grantRevision, snapshot.version.grantExpiresAt, snapshot.visible) { CloudWorkspace(client, snapshot) }
+            else CloudWorkspace(client, snapshot)
         }
     }
 }
@@ -97,6 +97,22 @@ private val categoryScopes = mapOf(
 )
 
 @Composable internal fun CloudWorkspace(client: CloudCampaignClient, snapshot: CloudSnapshot) {
+    key(snapshot.binding, snapshot.version.epoch, snapshot.version.grantRevision, snapshot.version.grantExpiresAt) {
+        var expired by remember { mutableStateOf(snapshot.version.grantExpiresAt <= System.currentTimeMillis()) }
+        LaunchedEffect(snapshot.visible, snapshot.checkedAt) {
+            if (snapshot.visible) {
+                val until = client.validUntil()
+                expired = until <= System.currentTimeMillis()
+                delay((until - System.currentTimeMillis()).coerceAtLeast(0L))
+                expired = true
+                client.workspace()
+            }
+        }
+        CloudWorkspaceContent(client, if (expired) snapshot.copy(visible=false) else snapshot)
+    }
+}
+
+@Composable private fun CloudWorkspaceContent(client: CloudCampaignClient, snapshot: CloudSnapshot) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -188,11 +204,6 @@ private val categoryScopes = mapOf(
     LaunchedEffect(snapshot.visible, snapshot.version.grantExpiresAt, snapshot.binding) {
         if (!snapshot.visible) {
             records = emptyList(); pending = emptyList(); caps = null; result = null; inspected = null; operation = null; count = null; verified = false
-        } else {
-            val until = try { client.validUntil() } catch (e: CancellationException) { throw e } catch (_: Exception) { 0L }
-            delay((until - System.currentTimeMillis()).coerceAtLeast(0L))
-            records = emptyList(); pending = emptyList(); caps = null; result = null; inspected = null; operation = null; count = null; verified = false
-            client.workspace()
         }
     }
     fun ownerPage(access:Boolean=false) {

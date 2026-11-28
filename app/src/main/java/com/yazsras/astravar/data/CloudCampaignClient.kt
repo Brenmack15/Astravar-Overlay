@@ -193,11 +193,9 @@ internal class CloudCampaignClient(
 
     /** Offline reads still require this installation's same, locally valid credential and last observed grant. */
     suspend fun validUntil(): Long = withContext(Dispatchers.IO) {
-        lock.withLock {
-            val s = current()
-            val w = cache.workspace() ?: throw OwnerSyncFailure("CLOUD_NOT_SELECTED")
-            minOf(w.version.grantExpiresAt, s.credential.expiresAt)
-        }
+        val s = session() ?: return@withContext 0L
+        val w = cache.workspace() ?: return@withContext 0L
+        if (!w.visible || w.binding != s.binding) 0L else minOf(w.version.grantExpiresAt,s.credential.expiresAt)
     }
 
     private suspend fun <T> localRead(reviewed: CloudSnapshot?, read: (CloudSnapshot) -> T): T = withContext(Dispatchers.IO) {
@@ -213,8 +211,11 @@ internal class CloudCampaignClient(
         }
     }
 
-    suspend fun record(id: String, reviewed: CloudSnapshot? = null): JsonObject? = localRead(reviewed) { w ->
-        cache.record(w.binding,now(),id)
+    suspend fun record(id: String, reviewed: CloudSnapshot? = null): JsonObject? = try {
+        localRead(reviewed) { w -> cache.record(w.binding,now(),id) }
+    } catch (failure: OwnerSyncFailure) {
+        if (reviewed != null || failure.code !in setOf("CLOUD_GRANT_UNVERIFIED","CLOUD_NOT_SELECTED")) throw failure
+        null
     }
 
     suspend fun records(after: String = "", kinds: Set<String> = emptySet(), actorId: String? = null, query: String = ""): List<JsonObject> =

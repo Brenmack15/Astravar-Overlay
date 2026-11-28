@@ -140,7 +140,7 @@ private fun CloudCharacterPanels(header: @Composable () -> Unit, sections: @Comp
     }
     if (selected==null || actorId==null) {
         Column { PlayerButton({ overlay="Actors" }) { Text("Choose character") }
-            PlayerOutlinedButton({ openOperation("define_actor",buildJsonObject {}) },enabled=online) { Text("Create character") } }
+            PlayerOutlinedButton({ openOperation("define_actor",buildJsonObject {}) },enabled=connected) { Text("Create character") } }
     } else {
         CloudCharacterPanels(header = {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.SpaceBetween) {
@@ -243,7 +243,7 @@ private fun CloudCharacterPanels(header: @Composable () -> Unit, sections: @Comp
             actors.forEach { row-> PlayerEntry(row.cloudText("title"),cloudLabel(row.obj("data").value("role").orEmpty()),"Emblem",
                 { select(row.cloudText("id"));overlay=null }) }
             if(actorMore) PlayerTextButton({scope.launch { loadActors(actorAfter) }}) {Text("More characters")}
-            PlayerButton({overlay=null;openOperation("define_actor",buildJsonObject {})},enabled=online){Text("Create character")}
+            PlayerButton({overlay=null;openOperation("define_actor",buildJsonObject {})},enabled=connected){Text("Create character")}
             if(actorId!=null)PlayerTextButton({overlay="Advancement"},enabled=online){Text("Advance selected character")}
         }
         "Advancement" -> selected?.let { CloudProgression(client,snapshot,it,online,{overlay=null}) { operation, fields ->
