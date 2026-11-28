@@ -59,7 +59,7 @@ internal fun cloudPage(body: JsonObject, binding: CloudBinding, after: String?, 
 
 /** Disposable, credential-bound read model. This database has no gameplay mutation API. */
 internal class CloudSnapshotCache(context: Context, name: String? = "astravar-cloud-cache.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 4) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 5) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE workspace(slot INTEGER PRIMARY KEY CHECK(slot=1), origin TEXT NOT NULL,
@@ -68,6 +68,7 @@ internal class CloudSnapshotCache(context: Context, name: String? = "astravar-cl
         db.execSQL("""CREATE TABLE records(token TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,life TEXT NOT NULL,
             actor TEXT,title TEXT NOT NULL,body TEXT NOT NULL,recorded_at INTEGER,PRIMARY KEY(token,id))""")
         createMediaCache(db)
+        createProjectionCache(db)
         createHistoryIndex(db)
         db.execSQL("CREATE TABLE fenced(continuity TEXT PRIMARY KEY)")
         db.execSQL("CREATE INDEX cloud_cache_list ON records(token,life,kind,id)")
@@ -83,11 +84,29 @@ internal class CloudSnapshotCache(context: Context, name: String? = "astravar-cl
         "CREATE INDEX cloud_actor_history ON records(token,actor,life,recorded_at DESC,id DESC)"
     )
 
+    private fun createProjectionCache(db: SQLiteDatabase) = db.execSQL(
+        "CREATE TABLE projections(route TEXT PRIMARY KEY,revision INTEGER NOT NULL,body TEXT NOT NULL)"
+    )
+
+    fun projection(route: String): JsonObject? = readableDatabase.rawQuery(
+        "SELECT body FROM projections WHERE route=?", arrayOf(route)
+    ).use { if (it.moveToFirst()) Json.parseToJsonElement(it.getString(0)).jsonObject else null }
+
+    fun forgetProjection(route: String) { writableDatabase.delete("projections","route=?",arrayOf(route)) }
+
+    fun saveProjection(snapshot: CloudSnapshot, route: String, body: JsonObject, now: Long) = transaction { db ->
+        val selected = workspace()
+        require(selected?.visible == true && selected.binding == snapshot.binding && selected.version == snapshot.version &&
+            selected.version.grantExpiresAt > now)
+        db.execSQL("INSERT OR REPLACE INTO projections VALUES(?,?,?)",arrayOf(route,snapshot.version.revision,body.toString()))
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
-        require(old in 1..3 && new == 4) { "Unsupported cloud cache version." }
+        require(old in 1..4 && new == 5) { "Unsupported cloud cache version." }
         if (old == 1) createMediaCache(db)
         if (old < 3) migrateHistoryIndex(db)
-        db.execSQL("ALTER TABLE commands ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0")
+        if (old < 4) db.execSQL("ALTER TABLE commands ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0")
+        createProjectionCache(db)
     }
 
     private fun migrateHistoryIndex(db: SQLiteDatabase) {
@@ -138,9 +157,24 @@ internal class CloudSnapshotCache(context: Context, name: String? = "astravar-cl
         try { work(db); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
 
+    /** Local navigation reads share one short SQLite snapshot, independently of network I/O. */
+    fun <T> readWorkspace(binding: CloudBinding, reviewed: CloudSnapshot?, now: Long, read: (CloudSnapshot) -> T): T {
+        val db = readableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val w = workspace() ?: throw OwnerSyncFailure("CLOUD_NOT_SELECTED")
+            if (binding != w.binding || !w.visible || w.version.grantExpiresAt <= now)
+                throw OwnerSyncFailure("CLOUD_GRANT_UNVERIFIED")
+            if (reviewed != null && (!reviewed.visible || reviewed.binding != binding || reviewed.version != w.version))
+                throw OwnerSyncFailure("CLOUD_REVIEW_STALE")
+            return read(w).also { db.setTransactionSuccessful() }
+        } finally { db.endTransaction() }
+    }
+
     /** Keep the routing fence even when access expires or the owner revokes a grant. */
     fun hide() = transaction { db ->
         db.execSQL("UPDATE workspace SET token=NULL")
+        db.delete("projections",null,null)
         db.delete("records", null, null)
         db.delete("image_cache",null,null)
         db.delete("commands", null, null)
@@ -182,6 +216,11 @@ internal class CloudSnapshotCache(context: Context, name: String? = "astravar-cl
                 require(version.revision >= previous.version.revision && version.grantRevision >= previous.version.grantRevision)
             }
         }
+        if (previous == null || !previous.visible || previous.version.epoch != version.epoch ||
+            previous.version.grantRevision != version.grantRevision || previous.version.grantExpiresAt != version.grantExpiresAt)
+            db.delete("projections", null, null)
+        else if (previous.version.revision != version.revision)
+            db.delete("projections", "route NOT LIKE 'sheet/%'", null)
         if(previous?.version!=version || previous?.binding!=binding)db.delete("image_cache",null,null)
         if (previous == null || previous.version.grantRevision != version.grantRevision || previous.version.epoch != version.epoch)
             db.delete("commands", null, null)

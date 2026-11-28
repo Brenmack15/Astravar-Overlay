@@ -13,6 +13,7 @@ import java.util.Date
         failure=="CLOUD_DEVICE_GRANT_REVOKED" -> "Device grant revoked"
         failure=="CLOUD_DEVICE_GRANT_EXPIRED" -> "Device grant expired"
         failure=="CREDENTIAL_REVOKED_OR_EXPIRED" -> "Device credential revoked or expired"
+        failure in setOf("SERVICE_AUTHORIZATION_REQUIRED","PRIVATE_GATEWAY_AUTH_REQUIRED") -> "Private Site authorization required"
         failure=="AUTHENTICATION_REQUIRED" -> "Device authorization required"
         else -> "Device access unverified"
     }

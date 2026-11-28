@@ -130,16 +130,16 @@ internal fun cloudGameplayReport(value: JsonObject, names: Map<String,String>): 
     openOperation: (String, JsonObject) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var records by remember(actorId, snapshot.binding) { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var possibleTargets by remember(actorId, snapshot.binding) { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var book by remember(actorId, snapshot.binding) { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var actor by remember(actorId, snapshot.binding) { mutableStateOf<JsonObject?>(null) }
-    var sheet by remember(actorId, snapshot.binding) { mutableStateOf<JsonObject?>(null) }
+    var records by remember(tab, actorId, snapshot.binding, snapshot.version) { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var possibleTargets by remember(tab, actorId, snapshot.binding, snapshot.version) { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var book by remember(tab, actorId, snapshot.binding, snapshot.version) { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var actor by remember(tab, actorId, snapshot.binding, snapshot.version) { mutableStateOf<JsonObject?>(null) }
+    var sheet by remember(tab, actorId, snapshot.binding, snapshot.version) { mutableStateOf<JsonObject?>(null) }
     var error by remember(actorId) { mutableStateOf<String?>(null) }
     var busy by remember(actorId) { mutableStateOf(false) }
     var result by remember(actorId) { mutableStateOf<JsonObject?>(null) }
     LaunchedEffect(tab, actorId, snapshot.version, snapshot.visible, online) {
-        error = null; records = emptyList(); book = emptyList(); possibleTargets = emptyList(); sheet = null; actor = null
+        error = null
         if (!snapshot.visible) return@LaunchedEffect
         try {
             actor = client.record(actorId)
@@ -152,7 +152,7 @@ internal fun cloudGameplayReport(value: JsonObject, names: Map<String,String>): 
                 tail = page.lastOrNull()?.str("id").orEmpty()
             } while (page.size == 50)
             records = loaded
-            if (online && tab == "Spells") {
+            if (tab == "Spells") {
                 val all = mutableListOf<JsonObject>()
                 var after: String? = null
                 do {
@@ -170,8 +170,8 @@ internal fun cloudGameplayReport(value: JsonObject, names: Map<String,String>): 
                     cursor = page.lastOrNull()?.str("id").orEmpty()
                 } while(page.size==50)
                 possibleTargets = targets
-            } else if (online && tab == "Rest") {
-                sheet = client.projection(snapshot,"sheet/$actorId")["sheet"] as? JsonObject
+            } else if (tab == "Rest") {
+                sheet = client.displayProjection(snapshot,"sheet/$actorId",cachedOnly = !online)?.get("sheet") as? JsonObject
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "Campaign data is unavailable." }

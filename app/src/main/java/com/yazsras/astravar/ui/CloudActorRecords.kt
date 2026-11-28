@@ -43,8 +43,8 @@ private fun formula(c:JsonObject):String{
     openOperation:(String,JsonObject)->Unit,inspect:(String)->Unit,commit:(String,JsonObject)->Unit){
     val scope=rememberCoroutineScope()
     val clipboard=LocalClipboardManager.current
-    var records by remember(actorId,section,snapshot.binding,snapshot.version,online){mutableStateOf<List<JsonObject>>(emptyList())}
-    var more by remember(actorId,section,snapshot.binding,snapshot.version,online) {mutableStateOf<String?>(null)}
+    var records by remember(actorId,section,snapshot.binding,snapshot.version){mutableStateOf<List<JsonObject>>(emptyList())}
+    var more by remember(actorId,section,snapshot.binding,snapshot.version) {mutableStateOf<String?>(null)}
     var details by rememberSaveable(actorId,section){mutableStateOf<String?>(null)}
     var reviewedItem by rememberSaveable(actorId) { mutableStateOf<String?>(null) }
     var selection by rememberSaveable(actorId,section){mutableStateOf<String?>(null)}
@@ -59,10 +59,10 @@ private fun formula(c:JsonObject):String{
     suspend fun load(after:String?=null){
         loading=true
         try{
-            val rows=if(section=="Actions"&&online){
+            val rows=if(section=="Actions"){
                 val v=snapshot.version
                 val suffix="actions/$actorId"+(after?.let{"?after=$it&atRevision=${v.revision}&atEpoch=${v.epoch}&grantRevision=${v.grantRevision}"}?:"")
-                val page=client.projection(snapshot,suffix); more=page.textValue("nextAfter");currentForm=page.textValue("formId");reactionWindow=page.textValue("reactionWindow")
+                val page=client.displayProjection(snapshot,suffix,cachedOnly = !online) ?: throw OwnerSyncFailure("PROJECTION_NOT_CACHED"); more=page.textValue("nextAfter");currentForm=page.textValue("formId");reactionWindow=page.textValue("reactionWindow")
                 page.rowsAt("rows")
             }else{
                 if(section=="Forms"){
@@ -86,7 +86,7 @@ private fun formula(c:JsonObject):String{
             records=if(after==null)rows else records+rows
             error=null
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){error=cloudError(e);more=null;if(after==null)records=emptyList()}
+        catch(e:Exception){error=cloudError(e)}
         finally{loading=false}
     }
     LaunchedEffect(snapshot.version,section,actorId,online){load()}

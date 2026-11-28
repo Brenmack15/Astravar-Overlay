@@ -103,7 +103,8 @@ class OwnerConnectionHttpsTransport : OwnerConnectionTransport {
         require((path.matches(Regex("/v[12]/[A-Za-z0-9_./:%-]+")) && !path.contains("..")) || validCloudDevicePath(path))
         credential?.let { require(it.origin == endpoint && it.expiresAt > System.currentTimeMillis()) }
         val connection = URL(endpoint + path).openConnection() as HttpURLConnection
-        connection.instanceFollowRedirects = false; connection.connectTimeout = 8000; connection.readTimeout = 8000
+        connection.instanceFollowRedirects = false; connection.connectTimeout = 8000
+        connection.readTimeout = if (method == "GET" && path.startsWith("/v3/continuities/") && "/sheet/" in path) 25_000 else 8_000
         connection.requestMethod = method
         connection.setRequestProperty("Accept", "application/json"); connection.setRequestProperty("Cache-Control", "no-store")
         credential?.let { connection.setRequestProperty("Authorization", "Bearer ${it.bearer}"); connection.setRequestProperty("X-Astravar-Credential", it.credentialId) }

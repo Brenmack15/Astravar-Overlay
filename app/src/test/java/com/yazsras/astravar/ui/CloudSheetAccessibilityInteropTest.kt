@@ -12,7 +12,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.yazsras.astravar.data.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -48,12 +50,13 @@ class CloudSheetAccessibilityInteropTest {
         press(actorName)
         node(hasText(actorName) and hasClickAction()).assertExists()
     }
-    private fun fixture(run:(AscensionWorkerFixture)->Unit) {
-        AscensionWorkerFixture.open(ApplicationProvider.getApplicationContext<Context>()).use { f ->
+    private fun fixture(beforeRequest: suspend (String) -> Unit = {}, withStatEffect: Boolean = false, run:(AscensionWorkerFixture)->Unit) {
+        AscensionWorkerFixture.open(ApplicationProvider.getApplicationContext<Context>(), beforeRequest = beforeRequest).use { f ->
             fun seed(op:String, raw:String) { val r=f.command(op,json(raw)); assertEquals(r.toString(),"COMMITTED",r.cloudText("status")) }
             for((id,name,role) in listOf(Triple("a-artisan","Fixture artisan","player"),Triple("b-companion","Fixture companion","companion"))) {
-                seed("define_actor","""{"actorId":"$id","name":"$name","role":"$role","rulesProfile":"legacy_2014","level":5,"abilities":{"STR":21,"DEX":14,"CON":8,"INT":16,"WIS":12,"CHA":10},"currentHp":16,"maxHp":20,"temporaryHp":0}""")
+                seed("define_actor","""{"actorId":"$id","name":"$name","role":"$role","rulesProfile":"legacy_2014","level":5,"abilities":{"STR":21,"DEX":14,"CON":8,"INT":16,"WIS":12,"CHA":10},"baseAc":16,"currentHp":16,"maxHp":20,"temporaryHp":0}""")
             }
+            if (withStatEffect) seed("define_effect","""{"actorId":"a-artisan","effectId":"fixture-vitality","name":"Measured vitality","source":"Fixture training","target":"max_hp","key":"all","operation":"add","amount":4}""")
             seed("set_skill_training","""{"actorId":"a-artisan","skillId":"tool-kit","name":"Tinker's Tools","ability":"INT","rank":2}""")
             seed("set_skill_training","""{"actorId":"a-artisan","skillId":"precision","name":"Fine component precision calibration","ability":"DEX","rank":0}""")
             seed("set_skill_training","""{"actorId":"b-companion","skillId":"tool-kit","name":"Companion tool","ability":"WIS","rank":1}""")
@@ -82,6 +85,55 @@ class CloudSheetAccessibilityInteropTest {
         assertEquals("COMMITTED",receipt.cloudText("status"))
         assertEquals(receipt,f.signal("redeliverDeviceCommand",buildJsonObject{put("commandId",sent.getValue("commandId"))}))
         return sent
+    }
+
+    @Test @Config(sdk=[35],qualifiers="w420dp-h900dp-xhdpi")
+    fun calculatedHeaderSurvivesDelayedRefreshNavigationAndDisconnect() {
+        val block = AtomicBoolean(false)
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        fixture(withStatEffect = true, beforeRequest = { path ->
+            if (path.contains("/state?") && block.get()) {
+                entered.complete(Unit)
+                resume.await()
+            }
+        }) { f ->
+            select("Fixture artisan")
+            val snapshot = runBlocking { requireNotNull(f.client.workspace()) }
+            val sheet = runBlocking { requireNotNull(f.client.displayProjection(snapshot,"sheet/a-artisan",false)).getValue("sheet").jsonObject }
+            assertEquals(20,data(f,"a-artisan").getValue("maxHp").jsonPrimitive.int)
+            assertEquals(24,sheet.getValue("maxHp").jsonPrimitive.int)
+            val health = hasContentDescription("Hit points, 16 of 24")
+            val armor = hasText("AC 16")
+            node(health).assertExists()
+            node(armor).assertExists()
+            block.set(true)
+            try {
+                node(hasText("Refresh") and hasClickAction()).performClick()
+                compose.waitUntil(10_000) { entered.isCompleted }
+                node(hasText("Synchronizing · revision "+snapshot.version.revision)).assertExists()
+                node(health).assertExists()
+                node(armor).assertExists()
+                compose.onNodeWithTag("navigation-Inventory").performClick()
+                compose.onNodeWithTag("navigation-Character").performClick()
+                node(health).assertExists()
+                node(armor).assertExists()
+            } finally {
+                block.set(false)
+                resume.complete(Unit)
+            }
+            node(hasText("Cloud · revision "+snapshot.version.revision)).assertExists()
+            f.deviceOffline = true
+            node(hasText("Refresh") and hasClickAction()).performClick()
+            node(hasText("Offline · cached revision "+snapshot.version.revision)).assertExists()
+            node(health).assertExists()
+            node(armor).assertExists()
+            f.deviceOffline = false
+            node(hasText("Refresh") and hasClickAction()).performClick()
+            node(hasText("Cloud · revision "+snapshot.version.revision)).assertExists()
+            node(health).assertExists()
+            assertEquals(snapshot.version.revision,revision(f))
+        }
     }
 
     @Test @Config(sdk=[35],qualifiers="w420dp-h900dp-xhdpi")

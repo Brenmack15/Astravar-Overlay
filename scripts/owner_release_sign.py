@@ -20,8 +20,8 @@ import tempfile
 import zipfile
 
 OWNER_CERT = "4c5cb0113cae5d0dee2619ee30f5b3c593d4aa897e1fa38dee7ed5561ec4e847"
-BASELINE_SHA = "ce78eadc25e5f8d982788605a70aba8caaa59f4dc7ffac5c7a7171f30bf34d91"
-BASELINE_CODE = 58
+BASELINE_SHA = "a817773f7ef933d05b7dc3773de3097292fb6bd48574e723341a524c0a70c0a3"
+BASELINE_CODE = 59
 PACKAGE = "com.yazsras.astravar"
 REPOSITORY = "Brenmack15/Astravar-Overlay"
 PROVENANCE = "META-INF/version-control-info.textproto"

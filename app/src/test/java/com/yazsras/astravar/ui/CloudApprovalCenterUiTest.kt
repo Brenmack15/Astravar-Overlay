@@ -54,7 +54,11 @@ class CloudApprovalCenterUiTest {
             assertNull("The device must only read during review.", body)
             visited += path
             val response = when {
-                path.endsWith("/capabilities") -> buildJsonObject { putJsonArray("operations") {} }
+                path.endsWith("/capabilities") -> buildJsonObject {
+                    putJsonArray("operations") {}
+                    putJsonArray("actors") { add("*") }
+                    putJsonArray("scopes") { add("approval.read"); add("character.read") }
+                }
                 path.contains("/state?") -> buildJsonObject {
                     put("nextAfter", JsonNull); putJsonArray("records") { add(actor(12)) }
                 }
