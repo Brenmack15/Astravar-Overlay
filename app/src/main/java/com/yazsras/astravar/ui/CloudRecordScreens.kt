@@ -49,7 +49,7 @@ internal fun cloudCoinsCaption(balance: JsonObject): String {
 }
 
 @Composable internal fun CloudRecordScreen(tab: String, actorId: String?, client: CloudCampaignClient,
-    snapshot: CloudSnapshot, online: Boolean, openOperation: RecordOperation, inspect: (String) -> Unit) {
+    snapshot: CloudSnapshot, online: Boolean, openOperation: RecordOperation, inspect: (String) -> Unit, partyWide: Boolean = true) {
     if (!snapshot.visible) return
     key(snapshot.binding, snapshot.version.epoch, snapshot.version.grantRevision) {
         var panel by rememberSaveable(tab) { mutableStateOf(when (tab) {
@@ -77,7 +77,7 @@ internal fun cloudCoinsCaption(balance: JsonObject): String {
                     "Encounters" -> CloudEncounterPanel(client,snapshot,online,query,openOperation)
                     "Items" -> {
                         PlayerTextButton({ openOperation("define_item_definition",args("definitionId" to id(),"source" to manual)) }, enabled=online) { Text("Create item definition") }
-                        if (online) RemoteRecordPage(client,snapshot,"inventory",query=query) { page ->
+                        if (online && partyWide) RemoteRecordPage(client,snapshot,"inventory",query=query) { page ->
                             page.rows("groups").forEach { item ->
                                 val quantity=amount(item.s("knownQuantity"))+if(item.s("unknownQuantityCount")!="0") " + unknown" else ""
                                 PlayerEntry(item.s("title").orEmpty(),"Party quantity · $quantity","Bag",{
@@ -93,7 +93,7 @@ internal fun cloudCoinsCaption(balance: JsonObject): String {
                     "Wallets" -> {
                         PlayerTextButton({ openOperation("define_wallet",args("walletId" to id(),"source" to manual)) }, enabled=online) { Text("Add wallet") }
                         PlayerOutlinedButton({detail="exchange";selected="party-trade"},enabled=online){Text("Trade between party members")}
-                        if (online) RemoteRecordPage(client,snapshot,"wallets",query=query) { page ->
+                        if (online && partyWide) RemoteRecordPage(client,snapshot,"wallets",query=query) { page ->
                             val totals=page.obj("totals")
                             PlayerCard {
                                 Text("Total Party Currency",style=MaterialTheme.typography.titleMedium)

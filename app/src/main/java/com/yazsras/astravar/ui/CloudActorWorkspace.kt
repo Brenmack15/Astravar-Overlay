@@ -56,13 +56,16 @@ private fun CloudCharacterPanels(header: @Composable () -> Unit, sections: @Comp
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun CloudActorWorkspace(client:CloudCampaignClient,snapshot:CloudSnapshot,online:Boolean,actorId:String?,
+@Composable internal fun CloudActorWorkspace(client:CloudCampaignClient,snapshot:CloudSnapshot,connected:Boolean,actorId:String?,
     select:(String?)->Unit,openOperation:(String,JsonObject)->Unit,inspect:(String)->Unit,commit:(String,JsonObject)->Unit) {
     val scope=rememberCoroutineScope()
     var actors by remember(snapshot.binding) { mutableStateOf<List<JsonObject>>(emptyList()) }
     var actorMore by remember { mutableStateOf(false) }
     var actorAfter by remember { mutableStateOf("") }
-    var sheet by remember(snapshot.binding,actorId) { mutableStateOf<JsonObject?>(null) }
+    var projection by remember(snapshot.binding,snapshot.version.epoch,snapshot.version.grantRevision,actorId) { mutableStateOf<JsonObject?>(null) }
+    val sheet = projection.obj("sheet")
+    val currentSheet = projection?.get("revision")?.jsonPrimitive?.longOrNull == snapshot.version.revision
+    val online = connected && currentSheet
     var notice by remember { mutableStateOf<String?>(null) }
     var features by remember(actorId,snapshot.version.grantRevision) { mutableStateOf<List<JsonObject>>(emptyList()) }
     var featureCursor by remember { mutableStateOf<String?>(null) }
@@ -105,10 +108,18 @@ private fun CloudCharacterPanels(header: @Composable () -> Unit, sections: @Comp
     LaunchedEffect(actorId,snapshot.version,overlay){if(overlay=="Profile"||overlay=="Feature")try{loadFeatures()}catch(e:CancellationException){throw e}catch(e:Exception){notice=cloudError(e);features=emptyList()}}
     val selected=actors.firstOrNull { it.cloudText("id")==actorId }
     val data=selected.obj("data")
-    LaunchedEffect(actorId,snapshot.version,online) {
-        sheet=null; notice=null
-        if (actorId!=null && online) try { sheet=client.projection(snapshot,"sheet/$actorId").obj("sheet") }
-        catch(e:CancellationException){throw e} catch(e:Exception){ notice=cloudError(e) }
+    LaunchedEffect(actorId,snapshot.version,connected,snapshot.visible,snapshot.checkedAt) {
+        if (actorId == null || !snapshot.visible) return@LaunchedEffect
+        val route = "sheet/$actorId"
+        try {
+            projection = client.displayProjection(snapshot, route, cachedOnly = true)
+            if (connected) projection = client.displayProjection(snapshot, route, cachedOnly = false)
+            notice = null
+        } catch(e:CancellationException){throw e} catch(e:Exception){
+            if ((e as? OwnerSyncFailure)?.code in setOf("CLOUD_GRANT_DENIED","CLOUD_ACTOR_DENIED","AUTHENTICATION_REQUIRED"))
+                projection = null
+            notice=cloudError(e)
+        }
     }
     fun roll(kind:String,key:String,mode:String="normal",physical:List<Int>?=null,physicalAid:Map<String,Int> = emptyMap()) {
         val id=actorId ?: return
@@ -158,9 +169,9 @@ private fun CloudCharacterPanels(header: @Composable () -> Unit, sections: @Comp
                 }
             }
             Column(Modifier.weight(1.1f),horizontalAlignment=Alignment.CenterHorizontally) {
-                val hp=(sheet?:data).value("currentHp")?.toIntOrNull()
-                val max=(sheet?:data).value("maxHp")?.toIntOrNull()
-                val temp=(sheet?:data).value("temporaryHp")?.toIntOrNull()
+                val hp=sheet.value("currentHp")?.toIntOrNull()
+                val max=sheet.value("maxHp")?.toIntOrNull()
+                val temp=sheet.value("temporaryHp")?.toIntOrNull()
                 val spokenHealth = buildString {
                     append("Hit points, ${hp ?: "unknown"} of ${max ?: "unknown"}")
                     if (temp == null) append(", temporary hit points unknown")
@@ -177,6 +188,8 @@ private fun CloudCharacterPanels(header: @Composable () -> Unit, sections: @Comp
             }
         }
         }, sections = {
+        if (sheet == null) Text("Calculated sheet pending")
+        else if (!currentSheet) Text("Last verified sheet · revision ${projection?.get("revision")}")
         notice?.let { Text(it,color=MaterialTheme.colorScheme.error) }
         PlayerTabs(sections,sections[pager.currentPage],{ idx->scope.launch { pager.animateScrollToPage(sections.indexOf(idx)) } })
         HorizontalPager(pager,key={sections[it]},modifier=Modifier.fillMaxSize().testTag("cloud-character-pager"),verticalAlignment=Alignment.Top) { i ->
@@ -214,10 +227,10 @@ private fun CloudCharacterPanels(header: @Composable () -> Unit, sections: @Comp
                         }
                     }
                     "Equipment" -> CloudRecordScreen(section,actorId,client,snapshot,online,openOperation,inspect)
-                    "Spells","Resources" -> CloudSpellRest(section,actorId,client,snapshot,online,openOperation)
+                    "Spells","Resources" -> CloudSpellRest(section,actorId,client,snapshot,connected,openOperation)
                     "Actions","Forms","History" -> {
                         if(section=="Actions")PlayerOutlinedButton({scope.launch {pager.animateScrollToPage(sections.indexOf("Spells"))}}){Text("Cast a spell")}
-                        CloudActorRecords(section,client,snapshot,actorId,online,openOperation,inspect,commit)
+                        CloudActorRecords(section,client,snapshot,actorId,connected,openOperation,inspect,commit)
                     }
                 }
                 Spacer(Modifier.height(78.dp))
@@ -238,7 +251,7 @@ private fun CloudCharacterPanels(header: @Composable () -> Unit, sections: @Comp
         } }
         "Rest" -> if(actorId!=null) PlayerSheet("Rest",{overlay=null}) { CloudSpellRest("Rest",actorId,client,snapshot,online,openOperation) }
         "HP" -> PlayerSheet("Hit points", { overlay = null }) {
-            val current = sheet ?: data
+            val current = sheet
             Text("${current.value("currentHp") ?: "Unknown"} / ${current.value("maxHp") ?: "Unknown"} HP")
             Text("Temporary HP · ${current.value("temporaryHp") ?: "Unknown"}")
             if (actorId != null) {

@@ -49,7 +49,7 @@ import kotlinx.serialization.json.*
                 Text("Campaign authority could not be read on this installation.")
                 PlayerButton({ retry++ }) { Text("Retry") }
             } else if (!loaded || snapshot == null) Box { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            else CloudWorkspace(client, snapshot)
+            else key(snapshot.binding, snapshot.version.epoch, snapshot.version.grantRevision, snapshot.version.grantExpiresAt, snapshot.visible) { CloudWorkspace(client, snapshot) }
         }
     }
 }
@@ -85,6 +85,7 @@ internal fun cloudError(e: Exception): String = when ((e as? OwnerSyncFailure)?.
     "CLOUD_PRIOR_COMMAND_UNVERIFIED" -> "A previous request is awaiting verification. Retry its original command to retrieve the outcome."
     "CLOUD_NO_TERMINAL_RECEIPT" -> "This request is pending. Its final receipt will be available after an authoritative decision."
     "COMMAND_UNKNOWN" -> "The server has no receipt for this command."
+    "PROJECTION_NOT_CACHED" -> "This view has not been downloaded for the current grant."
     "NETWORK_UNAVAILABLE","NETWORK_TIMEOUT","TLS_FAILURE" -> "Cloud unavailable. Any previously downloaded records may be stale."
     else -> (e as? OwnerSyncFailure)?.code?.let { "Cloud request incomplete · ${cloudLabel(it.lowercase())}" }
         ?: "The cloud response could not be verified."
@@ -141,9 +142,11 @@ private val categoryScopes = mapOf(
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { records = emptyList(); pending = emptyList(); more = false; verified = false; error = cloudError(e); return false }
     }
+    var nextPollMs by remember(snapshot.binding) { mutableLongStateOf(60_000L) }
+    var retryDelayMs by remember(snapshot.binding) { mutableLongStateOf(30_000L) }
     suspend fun refresh() {
         if (busy) return
-        busy = true; verified = false; count = null; error = null
+        busy = true; error = null
         try {
             val received = client.refresh()
             val capabilities = client.capabilities()
@@ -153,13 +156,21 @@ private val categoryScopes = mapOf(
             caps = capabilities
             verified = loadRecords()
             if (verified) connectionFailure=null
-            try { count = client.reviewCount() }
+            retryDelayMs = 30_000L
+            nextPollMs = 60_000L
+            val canReadInbox = (capabilities["scopes"] as? JsonArray)?.contains(JsonPrimitive("approval.read")) == true &&
+                (capabilities["actors"] as? JsonArray)?.contains(JsonPrimitive("*")) == true
+            try { count = if (canReadInbox) client.reviewCount() else null }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { count = null }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            caps = null; connectionFailure=(e as? OwnerSyncFailure)?.code ?: "UNKNOWN"
-            error = cloudError(e); loadRecords()
+            verified = false; caps = null; count = null; connectionFailure=(e as? OwnerSyncFailure)?.code ?: "UNKNOWN"
+            error = cloudError(e)
+            val retryAfter = (e as? OwnerSyncFailure)?.retryAfterSeconds ?: 0
+            nextPollMs = maxOf(retryDelayMs, retryAfter.coerceIn(0, 86400) * 1000)
+            retryDelayMs = (retryDelayMs * 2).coerceAtMost(300_000L)
+            client.workspace() // Conceal expired or unbound data even during a transport failure.
         }
         finally { busy = false }
     }
@@ -168,7 +179,7 @@ private val categoryScopes = mapOf(
             loadRecords()
             if (automaticPaused) { verified=false; count=null; return@repeatOnLifecycle }
             refresh()
-            while (true) { delay(30_000); if (!busy) refresh() }
+            while (true) { delay(nextPollMs); if (!busy) refresh() }
         }
     }
     LaunchedEffect(search, query, snapshot.version, snapshot.visible) {
@@ -181,7 +192,7 @@ private val categoryScopes = mapOf(
             val until = try { client.validUntil() } catch (e: CancellationException) { throw e } catch (_: Exception) { 0L }
             delay((until - System.currentTimeMillis()).coerceAtLeast(0L))
             records = emptyList(); pending = emptyList(); caps = null; result = null; inspected = null; operation = null; count = null; verified = false
-            loadRecords()
+            client.workspace()
         }
     }
     fun ownerPage(access:Boolean=false) {
@@ -224,7 +235,14 @@ private val categoryScopes = mapOf(
             PlayerHeading(if (search) "Find" else tab) {
                 PlayerTextButton({ scope.launch { refresh() } }, enabled=!busy) { Text("Refresh") }
             }
-            Text(if (verified && snapshot.visible) "Cloud · revision ${snapshot.version.revision}" else if (snapshot.visible) "Cached · may be stale" else "Cloud access unavailable",
+            Text(when {
+                !snapshot.visible -> "Cloud access unavailable"
+                busy -> "Synchronizing · revision ${snapshot.version.revision}"
+                connectionFailure in setOf("NETWORK_UNAVAILABLE","NETWORK_TIMEOUT") -> "Offline · cached revision ${snapshot.version.revision}"
+                verified -> "Cloud · revision ${snapshot.version.revision}"
+                automaticPaused -> "Sync paused · cached revision ${snapshot.version.revision}"
+                else -> "Cached · may be stale"
+            },
                 color=RebuildPalette.GoldBright, style=MaterialTheme.typography.labelMedium)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
@@ -242,7 +260,8 @@ private val categoryScopes = mapOf(
                         { name,args -> command { client.submit(name,args,snapshot) } })
                 } else key(tab,snapshot.binding) {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        CloudRecordScreen(tab,actorId,client,snapshot,verified,::openOperation,{ inspected=it })
+                        CloudRecordScreen(tab,actorId,client,snapshot,verified,::openOperation,{ inspected=it },
+                            partyWide = (caps?.get("actors") as? JsonArray)?.contains(JsonPrimitive("*")) == true)
                         if (operations.any { it.cloudText("scope") in categoryScopes.getValue(tab) })
                             PlayerOutlinedButton({ menuScope=categoryScopes[tab];tool="Operations" }, enabled=verified && !busy) { Text("Manage $tab") }
                         Spacer(Modifier.height(32.dp))
