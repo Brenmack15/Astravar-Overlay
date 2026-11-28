@@ -25,6 +25,7 @@ class CloudProjectionSyncTest {
     private var revision = 0L
     private var grant = 1L
     private var epoch = 2L
+    private var gatewayDenied = false
     private var denied = false
     private var brokenSheet = false
     private var offline = false
@@ -46,7 +47,7 @@ class CloudProjectionSyncTest {
             for (skill in "acrobatics animal_handling arcana athletics deception history insight intimidation investigation medicine nature perception performance persuasion religion sleight_of_hand stealth survival".split(" "))
                 putJsonObject(skill) { put("value",2) }
         }
-        for (key in listOf("activeEffects","suppressedEffects","effects")) putJsonArray(key) {}
+        for (key in listOf("activeEffects","suppressedEffects","optionalChargedEffects")) putJsonArray(key) {}
     }
     private fun response(path:String) = buildJsonObject {
         put("authority","cloud");put("continuityId",binding.continuity);put("subject",binding.subject)
@@ -68,6 +69,7 @@ class CloudProjectionSyncTest {
     private fun client(db:CloudSnapshotCache) = CloudCampaignClient(db,{CloudSession(credential,null)},
         OwnerConnectionTransport { _,path,_,_,_ ->
             if(path.contains("/state?")) { stateReads++;latch?.let{entered.complete(Unit);it.await()} }
+            if(gatewayDenied) throw OwnerSyncFailure("SERVICE_AUTHORIZATION_REQUIRED")
             if(offline) throw OwnerSyncFailure("NETWORK_TIMEOUT")
             if(denied) OwnerSyncResponse(403,buildJsonObject {putJsonObject("error"){put("code","CLOUD_DEVICE_GRANT_REVOKED")}})
             else OwnerSyncResponse(200,response(path))
@@ -119,6 +121,11 @@ class CloudProjectionSyncTest {
             barrier.complete(Unit);assertEquals(first.await().version,second.await().version)
             assertEquals(2,stateReads)
             denied=true
+            assertTrue(runCatching{c.refresh()}.isFailure)
+            assertNull(db.projection(route));assertFalse(requireNotNull(c.workspace()).visible)
+            denied=false
+            val authorized=c.refresh();c.displayProjection(authorized,route,false)
+            gatewayDenied=true
             assertTrue(runCatching{c.refresh()}.isFailure)
             assertNull(db.projection(route));assertFalse(requireNotNull(c.workspace()).visible)
         } finally {db.close()}

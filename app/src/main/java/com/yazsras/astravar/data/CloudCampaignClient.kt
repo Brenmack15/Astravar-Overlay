@@ -77,7 +77,12 @@ internal class CloudCampaignClient(
         val path = "/v3/continuities/${s.binding.continuity}/$suffix"
         require(validCloudDevicePath(path))
         checkRateLimit(s)
-        val result = transport.request(s.binding.origin, path, s.credential, s.access, body)
+        val result = try {
+            transport.request(s.binding.origin, path, s.credential, s.access, body)
+        } catch (e: OwnerSyncFailure) {
+            if (e.code == "SERVICE_AUTHORIZATION_REQUIRED" || e.code == "PRIVATE_GATEWAY_AUTH_REQUIRED") conceal()
+            throw e
+        }
         if (result.status in 200..299) return result.json
         if (result.status == 429) {
             throw rateFailure(s, (result.json["error"] as? JsonObject)?.get("retryAfterSeconds")?.jsonPrimitive?.longOrNull)

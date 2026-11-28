@@ -24,6 +24,6 @@ internal fun validateDisplaySheet(sheet: JsonObject, actor: String) {
         number(skills.getValue(key).jsonObject,"value")
         number(sheet.getValue("passives").jsonObject.getValue(key).jsonObject,"value")
     }
-    for (key in listOf("activeEffects","suppressedEffects","effects")) require(sheet[key] is JsonArray)
+    for (key in listOf("activeEffects","suppressedEffects","optionalChargedEffects")) require(sheet[key] is JsonArray)
     require(sheet.getValue("maxHp") == sheet.getValue("hpMaximum").jsonObject.getValue("value"))
 }

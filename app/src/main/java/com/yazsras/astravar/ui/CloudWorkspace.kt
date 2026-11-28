@@ -75,6 +75,7 @@ import kotlinx.serialization.json.*
 
 internal fun cloudError(e: Exception): String = when ((e as? OwnerSyncFailure)?.code) {
     "CLOUD_NOT_SELECTED","CLOUD_CONTINUITY_UNKNOWN","CLOUD_AUTHORITY_REQUIRED","CLOUD_HTTP_404" -> "A cloud-authoritative campaign has not been verified for this pairing."
+    "SERVICE_AUTHORIZATION_REQUIRED","PRIVATE_GATEWAY_AUTH_REQUIRED" -> "Private Site authorization is required."
     "CLOUD_DEVICE_GRANT_REVOKED" -> "This device’s cloud access was revoked."
     "CLOUD_DEVICE_GRANT_EXPIRED" -> "This device’s cloud grant expired."
     "AUTHENTICATION_REQUIRED","CLOUD_BINDING_CHANGED","CLOUD_GRANT_DENIED","CLOUD_GRANT_UNVERIFIED","CREDENTIAL_REVOKED_OR_EXPIRED" -> "Access is unavailable. Check this device’s campaign and cloud grant."
