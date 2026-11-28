@@ -39,6 +39,7 @@ internal class CloudCampaignClient(
     private val waitForRead: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) }
 ) {
     private val lock = Mutex()
+    @Volatile private var refreshGeneration = 0L
     private var rateLimit: Pair<CloudBinding, Long>? = null
     private val changed = MutableStateFlow(0L)
     val changes = changed.asStateFlow()
@@ -124,14 +125,22 @@ internal class CloudCampaignClient(
         }
     }
 
-    suspend fun refresh(openExisting: Boolean = false): CloudSnapshot = withContext(Dispatchers.IO) {
-        lock.withLock {
-            val s = current(explicit = openExisting)
-            if (!openExisting && cache.workspace()?.binding != s.binding) throw OwnerSyncFailure("CLOUD_NOT_SELECTED")
-            try { refreshLocked(s, openExisting) }
-            catch (failure: OwnerSyncFailure) {
-                if (failure.code != "SNAPSHOT_CHANGED") throw failure
-                refreshLocked(s, openExisting)
+    suspend fun refresh(openExisting: Boolean = false): CloudSnapshot {
+        val atStart = refreshGeneration
+        return withContext(Dispatchers.IO) {
+            lock.withLock {
+                val s = current(explicit = openExisting)
+                val previous = cache.workspace()
+                if (!openExisting && previous?.binding != s.binding) throw OwnerSyncFailure("CLOUD_NOT_SELECTED")
+                if (atStart != refreshGeneration && previous?.visible == true &&
+                    previous.binding == s.binding && previous.version.grantExpiresAt > now()) return@withLock previous
+                val result = try { refreshLocked(s, openExisting) }
+                catch (failure: OwnerSyncFailure) {
+                    if (failure.code != "SNAPSHOT_CHANGED") throw failure
+                    refreshLocked(s, openExisting)
+                }
+                refreshGeneration++
+                result
             }
         }
     }
@@ -164,6 +173,7 @@ internal class CloudCampaignClient(
                 if(v==null && old?.visible==true && old.binding==s.binding && old.version==page.version) {
                     if(current(explicit).binding!=s.binding)throw OwnerSyncFailure("CLOUD_BINDING_CHANGED")
                     cache.checked(now())
+                    notifyCache()
                     return requireNotNull(cache.workspace())
                 }
                 if (old?.visible == true && (old.binding != s.binding ||
@@ -425,13 +435,53 @@ internal class CloudCampaignClient(
             if (!w.visible || w.version.grantExpiresAt <= now() || snapshot.binding != s.binding || w.version != snapshot.version)
                 throw OwnerSyncFailure("CLOUD_REVIEW_STALE")
             require(primaryAssociationPath.matches(suffix) || suffix == "context" || suffix == "settings" || formProjectionPath.matches(suffix) || suffix.startsWith("sheet/") || actorProjectionPath.matches(suffix) || cloudLinkProjection.matches(suffix) || validRecordViewSuffix(suffix) || validArchiveSuffix(suffix) || validApprovalViewSuffix(suffix))
-            val result = request(s, suffix)
-            if (result.getValue("epoch").jsonPrimitive.long != w.version.epoch ||
-                result.getValue("revision").jsonPrimitive.long != w.version.revision) throw OwnerSyncFailure("SNAPSHOT_CHANGED")
-            val check = request(s, "capabilities")
-            validateGrant(s,check)
-            if(check.getValue("revision").jsonPrimitive.long!=w.version.revision)throw OwnerSyncFailure("SNAPSHOT_CHANGED")
-            result
+            readProjection(s, w, suffix)
+        }
+    }
+
+    private suspend fun readProjection(s: CloudSession, w: CloudSnapshot, suffix: String): JsonObject {
+        val result = request(s, suffix)
+        if (result.getValue("epoch").jsonPrimitive.long != w.version.epoch ||
+            result.getValue("revision").jsonPrimitive.long != w.version.revision) throw OwnerSyncFailure("SNAPSHOT_CHANGED")
+        val check = request(s, "capabilities")
+        validateGrant(s,check)
+        if(check.getValue("revision").jsonPrimitive.long!=w.version.revision)throw OwnerSyncFailure("SNAPSHOT_CHANGED")
+        if (current().binding != w.binding || w.version.grantExpiresAt <= now()) throw OwnerSyncFailure("CLOUD_GRANT_UNVERIFIED")
+        return result
+    }
+
+    /** Immutable, read-only actor views. Commands always use their own online revision checks. */
+    suspend fun displayProjection(snapshot: CloudSnapshot, route: String, cachedOnly: Boolean): JsonObject? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val s = current()
+            val w = cache.workspace() ?: throw OwnerSyncFailure("CLOUD_NOT_SELECTED")
+            if (!w.visible || w.binding != s.binding || w.binding != snapshot.binding || w.version != snapshot.version ||
+                w.version.grantExpiresAt <= now()) throw OwnerSyncFailure("CLOUD_REVIEW_STALE")
+            val path = route.substringBefore('?').split('/')
+            require(path.size == 2 && path.first() in setOf("sheet","actions","spellbook") &&
+                validCloudDevicePath("/v3/continuities/${w.binding.continuity}/$route"))
+            val actor = cache.record(w.binding, now(), path.last())
+            if (actor?.cloudText("kind") != "actor" || actor.cloudText("life") != "active")
+                throw OwnerSyncFailure("CLOUD_GRANT_DENIED")
+            val cached = cache.projection(route)
+            if (cached != null && cached.getValue("revision").jsonPrimitive.long == w.version.revision) return@withLock cached
+            if (cachedOnly) return@withLock cached?.takeIf { path.first() == "sheet" }
+            val body = try { readProjection(s,w,route) } catch (e: OwnerSyncFailure) {
+                if (e.code in setOf("CLOUD_GRANT_DENIED","CLOUD_ACTOR_DENIED","AUTHENTICATION_REQUIRED"))
+                    cache.forgetProjection(route)
+                throw e
+            }
+            require(body.getValue("grantRevision").jsonPrimitive.long == w.version.grantRevision)
+            if (path.first() == "sheet") validateDisplaySheet(body.getValue("sheet").jsonObject, path.last())
+            else {
+                require(body.cloudText("actorId") == path.last() && body["rows"] is JsonArray && "nextAfter" in body)
+                val next = body.getValue("nextAfter")
+                require(next == JsonNull || cloudIdentifier.matches(next.jsonPrimitive.content))
+                body.getValue("rows").jsonArray.forEach { require(it is JsonObject) }
+                if (path.first() == "spellbook") require(body["slots"] is JsonArray)
+            }
+            cache.saveProjection(w,route,body,now())
+            body
         }
     }
 
